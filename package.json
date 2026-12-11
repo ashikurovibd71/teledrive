@@ -1,0 +1,24 @@
+{
+  "name": "televault",
+  "version": "1.0.0",
+  "private": true,
+  "description": "TeleVault — Personal photo backup and Android automation platform powered by Telegram",
+  "scripts": {
+    "dev": "pnpm --parallel --filter \"@televault/*\" dev",
+    "dev:api": "pnpm --filter @televault/api dev",
+    "dev:worker": "pnpm --filter @televault/api dev:worker",
+    "dev:web": "pnpm --filter @televault/web dev",
+    "build": "pnpm --filter @televault/shared build && pnpm --filter @televault/api build && pnpm --filter @televault/web build",
+    "test": "pnpm --filter @televault/shared test && pnpm --filter @televault/api test && pnpm --filter @televault/web test",
+    "test:e2e": "pnpm --filter @televault/api test:e2e",
+    "lint": "pnpm -r lint",
+    "typecheck": "pnpm -r typecheck",
+    "prisma:generate": "pnpm --filter @televault/api prisma:generate",
+    "prisma:migrate": "pnpm --filter @televault/api prisma:migrate",
+    "prisma:deploy": "pnpm --filter @televault/api prisma:deploy"
+  },
+  "engines": {
+    "node": ">=20.0.0",
+    "pnpm": ">=9.0.0"
+  }
+}

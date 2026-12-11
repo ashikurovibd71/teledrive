@@ -1,0 +1,320 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  ADMIN
+  USER
+}
+
+enum UploadSource {
+  MANUAL_WEB
+  ANDROID_MACRODROID
+  ANDROID_TASKER
+  API
+}
+
+enum TelegramUploadMode {
+  PHOTO
+  DOCUMENT
+}
+
+enum BackupFileStatus {
+  PENDING
+  UPLOADING
+  COMPLETED
+  FAILED
+  CANCELLED
+  DUPLICATE
+}
+
+enum BackupJobStatus {
+  QUEUED
+  PROCESSING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum AutomationTool {
+  MACRODROID
+  TASKER
+  CUSTOM
+}
+
+enum DuplicatePolicy {
+  SKIP
+  ALLOW
+}
+
+enum ActivityLevel {
+  INFO
+  WARN
+  ERROR
+}
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  email        String   @unique
+  name         String
+  passwordHash String   @map("password_hash")
+  role         UserRole @default(ADMIN)
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  sessions          Session[]
+  backupFiles       BackupFile[]
+  backupJobs        BackupJob[]
+  automationDevices AutomationDevice[]
+  backupSetting     BackupSetting?
+  telegramConfig    TelegramConfig?
+  activityLogs      ActivityLog[]
+  albums            Album[]
+  detectedFaces     DetectedFace[]
+
+  @@map("users")
+}
+
+model Session {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @map("user_id") @db.Uuid
+  tokenHash String    @unique @map("token_hash")
+  csrfToken String    @map("csrf_token")
+  userAgent String?   @map("user_agent")
+  ipAddress String?   @map("ip_address")
+  expiresAt DateTime  @map("expires_at")
+  revokedAt DateTime? @map("revoked_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+  updatedAt DateTime  @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model BackupFile {
+  id                   String             @id @default(uuid()) @db.Uuid
+  userId               String             @map("user_id") @db.Uuid
+  deviceId             String?            @map("device_id") @db.Uuid
+  originalFilename     String             @map("original_filename")
+  sanitizedFilename    String             @map("sanitized_filename")
+  mimeType             String             @map("mime_type")
+  sizeBytes            BigInt             @map("size_bytes")
+  sha256Hash           String             @map("sha256_hash")
+  source               UploadSource
+  uploadMode           TelegramUploadMode @map("upload_mode")
+  status               BackupFileStatus   @default(PENDING)
+  telegramMessageId    Int?               @map("telegram_message_id")
+  telegramChatId       String?            @map("telegram_chat_id")
+  telegramFileId       String?            @map("telegram_file_id")
+  telegramFileUniqueId String?            @map("telegram_file_unique_id")
+  errorMessage         String?            @map("error_message")
+  faceScanned          Boolean            @default(false) @map("face_scanned")
+  createdAt            DateTime           @default(now()) @map("created_at")
+  updatedAt            DateTime           @updatedAt @map("updated_at")
+
+  user          User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  device        AutomationDevice? @relation(fields: [deviceId], references: [id], onDelete: SetNull)
+  backupJobs    BackupJob[]
+  activityLogs  ActivityLog[]
+  albumFiles    AlbumFile[]
+  detectedFaces DetectedFace[]
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@index([userId, sha256Hash])
+  @@index([userId, status])
+  @@index([userId, source])
+  @@index([deviceId])
+  @@map("backup_files")
+}
+
+model BackupJob {
+  id             String          @id @default(uuid()) @db.Uuid
+  userId         String          @map("user_id") @db.Uuid
+  backupFileId   String          @map("backup_file_id") @db.Uuid
+  deviceId       String?         @map("device_id") @db.Uuid
+  bullJobId      String?         @unique @map("bull_job_id")
+  idempotencyKey String?         @map("idempotency_key")
+  status         BackupJobStatus @default(QUEUED)
+  attempts       Int             @default(0)
+  maxAttempts    Int             @default(5) @map("max_attempts")
+  lastError      String?         @map("last_error")
+  tempFilePath   String?         @map("temp_file_path")
+  startedAt      DateTime?       @map("started_at")
+  completedAt    DateTime?       @map("completed_at")
+  createdAt      DateTime        @default(now()) @map("created_at")
+  updatedAt      DateTime        @updatedAt @map("updated_at")
+
+  user       User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  backupFile BackupFile        @relation(fields: [backupFileId], references: [id], onDelete: Cascade)
+  device     AutomationDevice? @relation(fields: [deviceId], references: [id], onDelete: SetNull)
+
+  @@unique([userId, idempotencyKey])
+  @@index([userId, status, createdAt(sort: Desc)])
+  @@index([backupFileId])
+  @@map("backup_jobs")
+}
+
+model AutomationDevice {
+  id               String         @id @default(uuid()) @db.Uuid
+  userId           String         @map("user_id") @db.Uuid
+  name             String
+  deviceIdentifier String?        @map("device_identifier")
+  platform         String         @default("ANDROID")
+  automationTool   AutomationTool @default(MACRODROID) @map("automation_tool")
+  apiKeyHash       String         @unique @map("api_key_hash")
+  apiKeyPrefix     String         @map("api_key_prefix")
+  isActive         Boolean        @default(true) @map("is_active")
+  dailyUploadLimit Int            @default(0) @map("daily_upload_limit")
+  maxFileSizeMb    Int            @default(0) @map("max_file_size_mb")
+  watchedFolders   String[]       @default(["/DCIM/Camera", "/Pictures/Screenshots"]) @map("watched_folders")
+  lastSeenAt       DateTime?      @map("last_seen_at")
+  lastSyncAt       DateTime?      @map("last_sync_at")
+  revokedAt        DateTime?      @map("revoked_at")
+  createdAt        DateTime       @default(now()) @map("created_at")
+  updatedAt        DateTime       @updatedAt @map("updated_at")
+
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  backupFiles  BackupFile[]
+  backupJobs   BackupJob[]
+  activityLogs ActivityLog[]
+
+  @@index([userId, isActive])
+  @@map("automation_devices")
+}
+
+model BackupSetting {
+  id                  String             @id @default(uuid()) @db.Uuid
+  userId              String             @unique @map("user_id") @db.Uuid
+  autoBackupEnabled   Boolean            @default(true) @map("auto_backup_enabled")
+  defaultUploadMode   TelegramUploadMode @default(DOCUMENT) @map("default_upload_mode")
+  maxFileSizeMb       Int                @default(0) @map("max_file_size_mb")
+  allowedMimeTypes    String[]           @default(["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif", "image/gif", "image/avif", "video/mp4", "video/quicktime", "video/webm", "video/x-matroska", "video/3gpp", "video/mpeg", "video/x-msvideo"]) @map("allowed_mime_types")
+  wifiOnlyPreferred   Boolean            @default(true) @map("wifi_only_preferred")
+  retryAttempts       Int                @default(5) @map("retry_attempts")
+  retentionDaysTemp   Int                @default(1) @map("retention_days_temp")
+  duplicatePolicy     DuplicatePolicy    @default(SKIP) @map("duplicate_policy")
+  autoDeleteTempFiles Boolean            @default(true) @map("auto_delete_temp_files")
+  createdAt           DateTime           @default(now()) @map("created_at")
+  updatedAt           DateTime           @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("backup_settings")
+}
+
+model TelegramConfig {
+  id                String             @id @default(uuid()) @db.Uuid
+  userId            String             @unique @map("user_id") @db.Uuid
+  encryptedBotToken String             @map("encrypted_bot_token")
+  botTokenHint      String             @map("bot_token_hint")
+  botUsername       String?            @map("bot_username")
+  channelId         String             @map("channel_id")
+  channelTitle      String?            @map("channel_title")
+  uploadMode        TelegramUploadMode @default(DOCUMENT) @map("upload_mode")
+  isConnected       Boolean            @default(false) @map("is_connected")
+  lastVerifiedAt    DateTime?          @map("last_verified_at")
+  lastError         String?            @map("last_error")
+  createdAt         DateTime           @default(now()) @map("created_at")
+  updatedAt         DateTime           @updatedAt @map("updated_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("telegram_configs")
+}
+
+model ActivityLog {
+  id           String        @id @default(uuid()) @db.Uuid
+  userId       String        @map("user_id") @db.Uuid
+  deviceId     String?       @map("device_id") @db.Uuid
+  backupFileId String?       @map("backup_file_id") @db.Uuid
+  action       String
+  level        ActivityLevel @default(INFO)
+  message      String
+  metadata     Json?
+  ipAddress    String?       @map("ip_address")
+  createdAt    DateTime      @default(now()) @map("created_at")
+
+  user       User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  device     AutomationDevice? @relation(fields: [deviceId], references: [id], onDelete: SetNull)
+  backupFile BackupFile?       @relation(fields: [backupFileId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt(sort: Desc)])
+  @@map("activity_logs")
+}
+
+model Album {
+  id           String   @id @default(uuid()) @db.Uuid
+  userId       String   @map("user_id") @db.Uuid
+  name         String
+  description  String?
+  isAutoFace   Boolean  @default(false) @map("is_auto_face")
+  coverFileId  String?  @map("cover_file_id") @db.Uuid
+  faceCentroid Float[]  @default([]) @map("face_centroid")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  user          User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  albumFiles    AlbumFile[]
+  detectedFaces DetectedFace[]
+  shareLinks    AlbumShareLink[]
+
+  @@index([userId, isAutoFace])
+  @@map("albums")
+}
+
+model AlbumShareLink {
+  id        String   @id @default(uuid()) @db.Uuid
+  albumId   String   @map("album_id") @db.Uuid
+  token     String   @unique
+  expiresAt DateTime @map("expires_at")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  album Album @relation(fields: [albumId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt])
+  @@map("album_share_links")
+}
+
+model AlbumFile {
+  id           String   @id @default(uuid()) @db.Uuid
+  albumId      String   @map("album_id") @db.Uuid
+  backupFileId String   @map("backup_file_id") @db.Uuid
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  album      Album      @relation(fields: [albumId], references: [id], onDelete: Cascade)
+  backupFile BackupFile @relation(fields: [backupFileId], references: [id], onDelete: Cascade)
+
+  @@unique([albumId, backupFileId])
+  @@index([backupFileId])
+  @@map("album_files")
+}
+
+model DetectedFace {
+  id           String   @id @default(uuid()) @db.Uuid
+  userId       String   @map("user_id") @db.Uuid
+  backupFileId String   @map("backup_file_id") @db.Uuid
+  albumId      String?  @map("album_id") @db.Uuid
+  descriptor   Float[]
+  boxX         Float    @map("box_x")
+  boxY         Float    @map("box_y")
+  boxW         Float    @map("box_w")
+  boxH         Float    @map("box_h")
+  confidence   Float    @default(1)
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  backupFile BackupFile @relation(fields: [backupFileId], references: [id], onDelete: Cascade)
+  album      Album?     @relation(fields: [albumId], references: [id], onDelete: SetNull)
+
+  @@index([userId, albumId])
+  @@index([backupFileId])
+  @@map("detected_faces")
+}

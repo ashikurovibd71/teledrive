@@ -1,0 +1,149 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: televault-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-televault}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:-televault}
+    volumes:
+      - televault_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-televault} -d ${POSTGRES_DB:-televault}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: televault-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:-changeme_redis}"]
+    volumes:
+      - televault_redisdata:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a ${REDIS_PASSWORD:-changeme_redis} ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    container_name: televault-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      APP_URL: ${APP_URL:-http://localhost}
+      API_URL: ${API_URL:-http://localhost}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-televault}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-televault}?schema=public
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-changeme_redis}
+      ENABLE_EMBEDDED_WORKER: "false"
+      SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET is required}
+      APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY:?APP_ENCRYPTION_KEY is required}
+      DEVICE_KEY_PEPPER: ${DEVICE_KEY_PEPPER:?DEVICE_KEY_PEPPER is required}
+      ALLOW_REGISTRATION: ${ALLOW_REGISTRATION:-true}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      UPLOAD_TEMP_DIR: /app/storage/tmp
+      THUMBNAIL_DIR: /app/storage/thumbnails
+      MAX_FILE_SIZE_MB: ${MAX_FILE_SIZE_MB:-50}
+      MAX_FILES_PER_BATCH: ${MAX_FILES_PER_BATCH:-20}
+      TEMP_FILE_RETENTION_HOURS: ${TEMP_FILE_RETENTION_HOURS:-24}
+      TELEGRAM_API_BASE_URL: ${TELEGRAM_API_BASE_URL:-https://api.telegram.org}
+    volumes:
+      - televault_storage:/app/storage
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:4000/api/v1/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  worker:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    container_name: televault-worker
+    restart: unless-stopped
+    command: ["node", "dist/worker.js"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      api:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${POSTGRES_USER:-televault}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-televault}?schema=public
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-changeme_redis}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-3}
+      SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET is required}
+      APP_ENCRYPTION_KEY: ${APP_ENCRYPTION_KEY:?APP_ENCRYPTION_KEY is required}
+      DEVICE_KEY_PEPPER: ${DEVICE_KEY_PEPPER:?DEVICE_KEY_PEPPER is required}
+      UPLOAD_TEMP_DIR: /app/storage/tmp
+      THUMBNAIL_DIR: /app/storage/thumbnails
+      TEMP_FILE_RETENTION_HOURS: ${TEMP_FILE_RETENTION_HOURS:-24}
+      TELEGRAM_API_BASE_URL: ${TELEGRAM_API_BASE_URL:-https://api.telegram.org}
+    volumes:
+      - televault_storage:/app/storage
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    container_name: televault-web
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      INTERNAL_API_URL: http://api:4000
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: televault-nginx
+    restart: unless-stopped
+    depends_on:
+      - web
+      - api
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./infrastructure/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - certbot_www:/var/www/certbot:ro
+      - certbot_conf:/etc/letsencrypt:ro
+
+  telegram-bot-api:
+    image: aiogram/telegram-bot-api:latest
+    container_name: televault-telegram-bot-api
+    profiles: ["local-bot-api"]
+    restart: unless-stopped
+    environment:
+      TELEGRAM_API_ID: ${TELEGRAM_API_ID:-}
+      TELEGRAM_API_HASH: ${TELEGRAM_API_HASH:-}
+    ports:
+      - "8081:8081"
+    volumes:
+      - televault_tg_bot_api:/var/lib/telegram-bot-api
+
+volumes:
+  televault_pgdata:
+  televault_redisdata:
+  televault_storage:
+  televault_tg_bot_api:
+  certbot_www:
+  certbot_conf:
